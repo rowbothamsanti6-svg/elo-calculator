@@ -1,0 +1,146 @@
+from pathlib import Path
+import zipfile
+
+base = Path("/mnt/data/elo_calculator_pwa")
+base.mkdir(parents=True, exist_ok=True)
+
+html = r'''<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#10151d">
+<meta name="description" content="A chess rating calculator for FIDE-style Elo and Glicko-2 estimates.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<title>Elo Calculator</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#10151d;color:#edf2f7;font-family:Arial,sans-serif;display:flex;justify-content:center;align-items:center;padding:20px}
+.app{width:100%;max-width:410px;background:#1a222e;padding:27px;border-radius:22px;border:1px solid #303d4d;box-shadow:0 15px 45px #0005}
+.header{text-align:center;margin-bottom:25px}.header h1{font-size:27px;margin:0;letter-spacing:1px}.header p{color:#8998aa;font-size:13px;margin-top:8px}
+.switch{display:flex;background:#111923;padding:5px;border-radius:12px;margin-bottom:24px}.switch button{flex:1;border:0;padding:12px;color:#91a0b2;background:transparent;border-radius:9px;font-size:14px;cursor:pointer}.switch button.active{background:#2b9b76;color:white;font-weight:bold}
+.field{margin-bottom:17px}.field label,.settings label{display:block;color:#aab8c8;font-size:13px;margin-bottom:8px}
+.field input,.settings input{width:100%;padding:14px;background:#111923;color:white;border:1px solid #344252;border-radius:10px;outline:none;font-size:17px}.field input:focus,.settings input:focus{border-color:#35b98b}
+.settings{margin:20px 0;padding:14px;background:#131c27;border-radius:12px}.settings input{padding:10px;font-size:15px}.extra{display:none;margin-top:12px}.extra.show{display:block}.settings-toggle{color:#54c99d;background:none;border:0;cursor:pointer;font-size:12px;margin-top:12px;padding:4px 0}
+.results{display:flex;justify-content:space-around;gap:10px;margin-top:25px}.result{display:flex;flex-direction:column;align-items:center;gap:10px;cursor:pointer;flex:1;font-size:12px;color:#aab8c8}.circle{width:75px;height:75px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:23px;font-weight:bold;border:2px solid transparent;transition:.2s}.result:hover .circle{transform:scale(1.06)}.victory .circle{background:#174b3a;color:#52e0a5}.draw .circle{background:#55451e;color:#f3ca61}.defeat .circle{background:#51272d;color:#ff7785}.result.selected .circle{border-color:white;box-shadow:0 0 15px #ffffff35}
+.output{margin-top:27px;background:#111923;padding:20px;border-radius:14px;text-align:center;display:none}.output small{color:#91a0b2}.output h2{font-size:32px;margin:10px 0}.output p{color:#91a0b2;font-size:12px;margin-bottom:0}.positive{color:#52e0a5}.negative{color:#ff7785}.neutral{color:#f3ca61}.footer{text-align:center;color:#667587;font-size:11px;margin-top:25px}
+</style>
+</head>
+<body>
+<main class="app">
+<div class="header"><h1>♟ Elo Calculator</h1><p>Calculate your rating change</p></div>
+<div class="switch"><button id="fide" class="active" type="button" onclick="setMode('fide')">FIDE</button><button id="glicko" type="button" onclick="setMode('glicko')">Glicko-2</button></div>
+<div class="field"><label for="player">Your Elo</label><input id="player" type="number" inputmode="decimal" placeholder="Enter your rating" value="1200"></div>
+<div class="field"><label for="opponent">Opponent's Elo</label><input id="opponent" type="number" inputmode="decimal" placeholder="Enter opponent rating" value="1200"></div>
+<div class="settings">
+<label for="limit">Maximum rating change (absolute value)</label><input id="limit" type="number" value="40" min="0">
+<div id="fideExtra" class="extra show"><label for="k">K-Factor</label><input id="k" type="number" value="20" min="1"></div>
+<div id="glickoExtra" class="extra">
+<label for="rd">Your Rating Deviation (RD)</label><input id="rd" type="number" value="100" min="1">
+<label for="oprd" style="margin-top:12px">Opponent's Rating Deviation (RD)</label><input id="oprd" type="number" value="100" min="1">
+<label for="vol" style="margin-top:12px">Your Volatility</label><input id="vol" type="number" value="0.06" min="0.001" step="0.001">
+<label for="tau" style="margin-top:12px">Tau</label><input id="tau" type="number" value="0.5" min="0.001" step="0.01">
+</div>
+<button class="settings-toggle" type="button" onclick="toggleSettings()">Advanced settings ▲</button>
+</div>
+<div class="results">
+<div class="result victory" onclick="calculate(1,this)"><div class="circle">+</div>Victory</div>
+<div class="result draw" onclick="calculate(.5,this)"><div class="circle">=</div>Draw</div>
+<div class="result defeat" onclick="calculate(0,this)"><div class="circle">−</div>Defeat</div>
+</div>
+<div class="output" id="output" aria-live="polite"><small>RATING CHANGE</small><h2 id="change"></h2><p id="newRating"></p></div>
+<div class="footer">CHESS RATING TOOLS · FIDE / GLICKO-2</div>
+</main>
+<script>
+let mode="fide";
+function setMode(value){mode=value;document.getElementById("fide").classList.toggle("active",value==="fide");document.getElementById("glicko").classList.toggle("active",value==="glicko");document.getElementById("fideExtra").classList.toggle("show",value==="fide");document.getElementById("glickoExtra").classList.toggle("show",value==="glicko");document.getElementById("output").style.display="none";document.querySelectorAll(".result").forEach(x=>x.classList.remove("selected"))}
+function toggleSettings(){document.getElementById(mode==="fide"?"fideExtra":"glickoExtra").classList.toggle("show")}
+function glicko2(player,opponent,score,rd,oppRD,vol,tau){
+ const q=Math.log(10)/400, pi2=Math.PI*Math.PI;
+ const mu=(player-1500)/173.7178, muOpp=(opponent-1500)/173.7178;
+ const phi=rd/173.7178, phiOpp=oppRD/173.7178;
+ const g=1/Math.sqrt(1+3*q*q*phiOpp*phiOpp/pi2);
+ const E=1/(1+Math.exp(-g*(mu-muOpp)));
+ const v=1/(g*g*E*(1-E)), delta=v*g*(score-E);
+ function f(x){const ex=Math.exp(x);return ex*(delta*delta-phi*phi-v-ex)/(2*Math.pow(phi*phi+v+ex,2))-(x-Math.log(vol*vol))/(tau*tau)}
+ let A=Math.log(vol*vol),B;
+ if(delta*delta>phi*phi+v) B=Math.log(delta*delta-phi*phi-v);
+ else{let k=1;while(f(A-k*tau)<0&&k<100)k++;B=A-k*tau}
+ let fa=f(A),fb=f(B);
+ for(let i=0;i<100&&Math.abs(B-A)>1e-6;i++){const C=A+(A-B)*fa/(fb-fa),fc=f(C);if(fc*fb<=0){A=B;fa=fb}else fa/=2;B=C;fb=fc}
+ const newVol=Math.exp(A/2),phiStar=Math.sqrt(phi*phi+newVol*newVol);
+ const newPhi=1/Math.sqrt(1/(phiStar*phiStar)+1/v);
+ const newMu=mu+newPhi*newPhi*g*(score-E);
+ const rating=1500+173.7178*newMu;
+ return {change:rating-player,rating};
+}
+function calculate(score,element){
+ const player=Number(document.getElementById("player").value),opponent=Number(document.getElementById("opponent").value),limit=Number(document.getElementById("limit").value);
+ if(!Number.isFinite(player)||!Number.isFinite(opponent)||!Number.isFinite(limit)||player<0||opponent<0||limit<0){alert("Please enter valid ratings and limit.");return}
+ let change;
+ if(mode==="fide"){
+  const k=Number(document.getElementById("k").value);if(!Number.isFinite(k)||k<=0){alert("Enter a valid K-factor.");return}
+  const expected=1/(1+Math.pow(10,(opponent-player)/400));change=k*(score-expected);
+ }else{
+  const rd=Number(document.getElementById("rd").value),oppRD=Number(document.getElementById("oprd").value),vol=Number(document.getElementById("vol").value),tau=Number(document.getElementById("tau").value);
+  if(![rd,oppRD,vol,tau].every(x=>Number.isFinite(x)&&x>0)){alert("Enter valid Glicko parameters.");return}
+  change=glicko2(player,opponent,score,rd,oppRD,vol,tau).change;
+ }
+ change=Math.max(-limit,Math.min(limit,change));const rounded=Math.round(change*100)/100;
+ document.getElementById("output").style.display="block";
+ const ce=document.getElementById("change");ce.textContent=(rounded>0?"+":"")+rounded.toFixed(2);ce.className=rounded>0?"positive":rounded<0?"negative":"neutral";
+ document.getElementById("newRating").textContent="Your new rating: "+(player+rounded).toFixed(2);
+ document.querySelectorAll(".result").forEach(x=>x.classList.remove("selected"));element.classList.add("selected");
+}
+if("serviceWorker" in navigator && location.protocol!=="file:"){window.addEventListener("load",()=>navigator.serviceWorker.register("./sw.js").catch(()=>{}))}
+</script>
+</body></html>'''
+
+manifest = '''{
+  "name": "Elo Calculator",
+  "short_name": "Elo Calc",
+  "description": "Chess rating calculator for FIDE-style Elo and Glicko-2.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#10151d",
+  "theme_color": "#10151d",
+  "icons": [
+    {"src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}
+  ]
+}'''
+
+sw = '''const CACHE = "elo-calculator-v1";
+const FILES = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg"];
+self.addEventListener("install", event => {
+  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES)));
+  self.skipWaiting();
+});
+self.addEventListener("activate", event => {
+  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)))));
+  self.clients.claim();
+});
+self.addEventListener("fetch", event => {
+  if (event.request.method !== "GET") return;
+  event.respondWith(caches.match(event.request).then(cached => cached || fetch(event.request)));
+});'''
+
+icon = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<rect width="512" height="512" rx="112" fill="#10151d"/>
+<rect x="32" y="32" width="448" height="448" rx="92" fill="#1a222e" stroke="#35b98b" stroke-width="12"/>
+<text x="256" y="345" text-anchor="middle" font-size="300" fill="#52e0a5" font-family="serif">♟</text>
+</svg>'''
+
+(base / "index.html").write_text(html, encoding="utf-8")
+(base / "manifest.webmanifest").write_text(manifest, encoding="utf-8")
+(base / "sw.js").write_text(sw, encoding="utf-8")
+(base / "icon.svg").write_text(icon, encoding="utf-8")
+
+zip_path = Path("/mnt/data/elo_calculator_installable.zip")
+with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+    for p in base.iterdir():
+        z.write(p, arcname=p.name)
+
+print(f"Created {zip_path} with: {', '.join(p.name for p in base.iterdir())}")
+

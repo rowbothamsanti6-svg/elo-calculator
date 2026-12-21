@@ -1,0 +1,9 @@
+
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#10151d"/>
+  <rect x="32" y="32" width="448" height="448"
+    rx="92" fill="#1a222e" stroke="#35b98b" stroke-width="12"/>
+  <text x="256" y="345" text-anchor="middle"
+    font-size="300" fill="#52e0a5"
+    font-family="serif">♟</text>
+</svg>
